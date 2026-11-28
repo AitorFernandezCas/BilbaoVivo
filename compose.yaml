@@ -1,0 +1,59 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bilbao}
+      POSTGRES_USER: ${POSTGRES_USER:-bilbao}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bilbao_local}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  migrate:
+    build: ./backend
+    command: ["alembic", "upgrade", "head"]
+    environment: &backend_environment
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-bilbao}:${POSTGRES_PASSWORD:-bilbao_local}@db:5432/${POSTGRES_DB:-bilbao}
+      TRAFFIC_SOURCE_URL: ${TRAFFIC_SOURCE_URL:-https://www.bilbao.eus/aytoonline/srvDatasetTrafico?formato=geojson}
+      TRAFFIC_UPDATE_INTERVAL_SECONDS: ${TRAFFIC_UPDATE_INTERVAL_SECONDS:-86400}
+      TRAFFIC_STALE_AFTER_SECONDS: ${TRAFFIC_STALE_AFTER_SECONDS:-86400}
+      HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-30}
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    build: ./backend
+    command: ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "bilbao.adapters.web:create_app()"]
+    environment: *backend_environment
+    ports:
+      - "127.0.0.1:${API_PORT:-5050}:5000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  updater:
+    build: ./backend
+    command: ["python", "-m", "bilbao.updater"]
+    environment: *backend_environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  postgres_data:
